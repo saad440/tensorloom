@@ -10,9 +10,11 @@ repository = "https://github.com/saad440/tensorloom"
 faer = "0.24"
 ndarray = "0.17.2"
 num-complex = "0.4.6"
-slotmap = "1.1"
+serde = { version = "1.0", features = ["derive"] }
+slotmap = { version = "1.1", features = ["serde"] }
 thiserror = "2.0.21"
 
 [dev-dependencies]
 approx = "0.5.1"
 ndarray-npy = "0.11.0"
+serde_json = "1.0"

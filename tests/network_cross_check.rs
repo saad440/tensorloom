@@ -14,12 +14,10 @@
 //! reference element-wise. Summation order differs between
 //! implementations, so bit equality is not expected.
 
-use std::path::Path;
-
 use ndarray::ArrayD;
 use tensorloom::index::{Arrow, Index};
-use tensorloom::network::TensorNetwork;
-use tensorloom::path::{greedy_path, sequential_path};
+use tensorloom::network::{NetworkError, TensorNetwork};
+use tensorloom::path::{greedy_path, sequential_path, Path};
 use tensorloom::tensor::{Dense, Tensor};
 
 /// Relative comparison bound. Independent f64 contraction paths on
@@ -85,27 +83,73 @@ fn network_contraction_matches_numpy_fixtures() {
             "{name}: result leg order disagrees with the canonical order"
         );
 
-        let got = result.storage().as_array();
-        assert_eq!(
-            got.shape(),
-            golden.shape(),
-            "{name}: result shape {:?} disagrees with numpy's {:?}",
-            got.shape(),
-            golden.shape(),
-        );
-
-        for (flat, (got_elem, expected_elem)) in got.iter().zip(golden.iter()).enumerate() {
-            assert!(
-                approx::relative_eq!(
-                    got_elem,
-                    expected_elem,
-                    epsilon = ABSOLUTE_TOLERANCE,
-                    max_relative = RELATIVE_TOLERANCE,
-                ),
-                "{name}, element {flat}: got {got_elem}, expected {expected_elem}",
-            );
-        }
+        assert_close(name, result.storage().as_array(), &golden);
     }
+}
+
+/// Serialization round trip: the plan is a value that outlives the
+/// process - plan once, store it, reload it, run it. The greedy plan
+/// goes to JSON and back, the reloaded path must be the same data and
+/// still execute to the numpy reference result. A reloaded path is
+/// untrusted input, so a tampered (truncated) path must be rejected by
+/// the executor's validation - never silently under-contracted.
+#[test]
+fn reloaded_paths_round_trip_and_stay_executable() {
+    let golden = load_array("out");
+
+    let p = Index::new(2, Arrow::Out);
+    let q = Index::new(2, Arrow::Out);
+    let r = Index::new(2, Arrow::Out);
+    let s = Index::new(2, Arrow::Out);
+    let a = Index::new(8, Arrow::Out);
+    let b = Index::new(8, Arrow::Out);
+    let c = Index::new(8, Arrow::Out);
+
+    let mut network = TensorNetwork::new();
+    for tensor in [
+        operand(0, &[p.clone(), a.clone()]),
+        operand(1, &[a.clone(), q.clone(), b.clone()]),
+        operand(2, &[b.clone(), r.clone(), c.clone()]),
+        operand(3, &[c.clone(), s.clone()]),
+    ] {
+        network
+            .add_tensor(tensor)
+            .expect("operands carry no repeated legs");
+    }
+
+    // `contract` consumes the network, and the tamper check below
+    // needs one more copy of it.
+    let tampered_network = network.clone();
+
+    let plan = greedy_path(&network).expect("chain network plans");
+    let text = serde_json::to_string(&plan).expect("paths serialize");
+    let reloaded: Path = serde_json::from_str(&text).expect("paths deserialize");
+
+    // The round trip is lossless: the reloaded plan is the same data.
+    assert_eq!(reloaded, plan, "json round trip changed the plan");
+
+    // ...and still executable: the cached plan, run later, contracts
+    // to the same reference result.
+    let result = network.contract(&reloaded).expect("reloaded path executes");
+    let expected_ids: Vec<u64> = [&p, &q, &r, &s].iter().map(|l| l.id()).collect();
+    let got_ids: Vec<u64> = result.indices().iter().map(|l| l.id()).collect();
+    assert_eq!(
+        got_ids, expected_ids,
+        "reloaded path: result leg order disagrees with the canonical order"
+    );
+    assert_close("reloaded", result.storage().as_array(), &golden);
+
+    // Trust boundary: a path from a file is data, not code. Dropping a
+    // step must surface as a validation error, not a shorter
+    // contraction.
+    let truncated = Path::new(reloaded.steps()[..1].to_vec());
+    assert!(
+        matches!(
+            tampered_network.contract(&truncated),
+            Err(NetworkError::PathLengthMismatch { .. })
+        ),
+        "a truncated path must fail validation, not execute"
+    );
 }
 
 /// Load one operand fixture (subscript letter `pa`, `aqb`, `brc` or
@@ -129,9 +173,32 @@ fn operand(part: usize, indices: &[Index]) -> Tensor<f64> {
 
 /// Read one reference array from `tests/fixtures/`.
 fn load_array(part: &str) -> ArrayD<f64> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(format!("network-{part}.npy"));
     ndarray_npy::read_npy(&path)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
+
+/// Element-wise relative comparison against the reference array. One
+/// helper so every comparison in this file shares the same tolerances.
+fn assert_close(name: &str, got: &ArrayD<f64>, expected: &ArrayD<f64>) {
+    assert_eq!(
+        got.shape(),
+        expected.shape(),
+        "{name}: result shape {:?} disagrees with the reference shape {:?}",
+        got.shape(),
+        expected.shape(),
+    );
+    for (flat, (got_elem, expected_elem)) in got.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            approx::relative_eq!(
+                got_elem,
+                expected_elem,
+                epsilon = ABSOLUTE_TOLERANCE,
+                max_relative = RELATIVE_TOLERANCE,
+            ),
+            "{name}, element {flat}: got {got_elem}, expected {expected_elem}",
+        );
+    }
 }

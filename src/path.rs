@@ -1,6 +1,6 @@
 //! A [`Path`] fixes the order in which a [`TensorNetwork`]'s nodes
 //! merge: a sequence of node-handle pairs. It is plain data -
-//! inspectable, cacheable, serializable later - so planning
+//! inspectable, cacheable, serializable (serde) - so planning
 //! ([`sequential_path`], [`greedy_path`]) is separable from execution
 //! ([`TensorNetwork::contract`]).
 //!
@@ -14,6 +14,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::network::{NetworkError, NodeId, TensorNetwork};
 use crate::scalar::Scalar;
 
@@ -22,7 +24,7 @@ use crate::scalar::Scalar;
 /// Paths are scalar-agnostic but instance-bound: the handles refer to
 /// one specific network, and [`TensorNetwork::contract`] validates a
 /// path against the network it is applied to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Path {
     steps: Vec<[NodeId; 2]>,
 }
