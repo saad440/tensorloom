@@ -92,6 +92,19 @@ pub enum NetworkError {
         /// The node named on both sides of one step.
         node: NodeId,
     },
+
+    /// The exact search behind
+    /// [`crate::path::PathStrategy::Optimal`] refuses networks above
+    /// its node cap (see [`crate::path::OPTIMAL_MAX_NODES`]). It will
+    /// not silently run an exponential search, nor silently fall
+    /// back to a heuristic.
+    #[error("optimal path search is capped at {max} nodes, network has {nodes}")]
+    NetworkTooLargeForOptimal {
+        /// Number of nodes in the network.
+        nodes: usize,
+        /// The cap ([`crate::path::OPTIMAL_MAX_NODES`]).
+        max: usize,
+    },
 }
 
 /// A collection of tensors joined by shared leg identity.
@@ -375,7 +388,7 @@ impl<S: Scalar> TensorNetwork<S> {
     /// every handle known, none referenced after its node was consumed
     /// as a step's second input. Catches a step contracting a node
     /// with itself, too.
-    fn validate_path(&self, path: &Path) -> Result<(), NetworkError> {
+    pub(crate) fn validate_path(&self, path: &Path) -> Result<(), NetworkError> {
         let expected = self.nodes.len() - 1;
         let actual = path.steps().len();
         if actual != expected {

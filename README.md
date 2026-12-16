@@ -65,6 +65,38 @@ fn main() {
 }
 ```
 
+## Planning contraction orders
+
+The order in which a network's tensors merge changes the total work
+enormously: contracting a 2x1000, a 1000x2 and a 2x1000 tensor takes
+8 000 multiply-adds in one order and 4 000 000 in another. Plans are
+plain values, and three strategies pick them:
+
+- `Sequential` folds tensors in insertion order - the correct
+  baseline.
+- `Greedy` repeatedly merges the cheapest pair - fast at any size,
+  usually good.
+- `Optimal` finds the exact cheapest order via subset search, for
+  networks of up to 12 nodes.
+
+Every plan can be scored before it runs, so strategies can be
+compared on a given network:
+
+```rust
+use tensorloom::path::{find_path, PathStrategy};
+
+let greedy = find_path(PathStrategy::Greedy, &net).unwrap();
+let optimal = find_path(PathStrategy::Optimal, &net).unwrap();
+
+// Estimated flop counts, for comparing plans before running them.
+let greedy_cost = greedy.estimated_cost(&net).unwrap();
+let optimal_cost = optimal.estimated_cost(&net).unwrap();
+assert!(optimal_cost <= greedy_cost);
+
+// Run the optimal plan.
+let abc = net.contract(&optimal).unwrap();
+```
+
 ## License
 
 MIT or Apache-2.0 — See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

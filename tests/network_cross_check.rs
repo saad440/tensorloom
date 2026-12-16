@@ -16,8 +16,8 @@
 
 use ndarray::ArrayD;
 use tensorloom::index::{Arrow, Index};
-use tensorloom::network::{NetworkError, TensorNetwork};
-use tensorloom::path::{greedy_path, sequential_path, Path};
+use tensorloom::network::{NetworkError, NodeId, TensorNetwork};
+use tensorloom::path::{find_path, greedy_path, sequential_path, Path, PathStrategy};
 use tensorloom::tensor::{Dense, Tensor};
 
 /// Relative comparison bound. Independent f64 contraction paths on
@@ -201,4 +201,190 @@ fn assert_close(name: &str, got: &ArrayD<f64>, expected: &ArrayD<f64>) {
             "{name}, element {flat}: got {got_elem}, expected {expected_elem}",
         );
     }
+}
+
+/// The exact finder: on the fixture chain it plans no worse than
+/// greedy and executes to the golden result; on a small irregular
+/// network its cost equals the brute-force minimum over every
+/// possible plan; above the node cap it refuses with the typed
+/// error instead of exploding or silently falling back.
+#[test]
+fn optimal_path_matches_brute_force_and_refuses_oversize() {
+    let golden = load_array("out");
+
+    let p = Index::new(2, Arrow::Out);
+    let q = Index::new(2, Arrow::Out);
+    let r = Index::new(2, Arrow::Out);
+    let s = Index::new(2, Arrow::Out);
+    let a = Index::new(8, Arrow::Out);
+    let b = Index::new(8, Arrow::Out);
+    let c = Index::new(8, Arrow::Out);
+
+    let mut network = TensorNetwork::new();
+    for tensor in [
+        operand(0, &[p.clone(), a.clone()]),
+        operand(1, &[a.clone(), q.clone(), b.clone()]),
+        operand(2, &[b.clone(), r.clone(), c.clone()]),
+        operand(3, &[c.clone(), s.clone()]),
+    ] {
+        network
+            .add_tensor(tensor)
+            .expect("operands carry no repeated legs");
+    }
+
+    let greedy = find_path(PathStrategy::Greedy, &network).expect("chain network plans");
+    let optimal = find_path(PathStrategy::Optimal, &network).expect("chain network plans");
+    let greedy_cost = greedy.estimated_cost(&network).expect("valid path costs");
+    let optimal_cost = optimal.estimated_cost(&network).expect("valid path costs");
+    assert!(
+        optimal_cost <= greedy_cost,
+        "exact search cost {optimal_cost} must not be worse than greedy cost {greedy_cost}"
+    );
+
+    // The optimal plan executes to the golden result, legs in
+    // canonical order.
+    let expected_ids: Vec<u64> = network.open_indices().iter().map(|l| l.id()).collect();
+    let result = network.contract(&optimal).expect("optimal path executes");
+    let got_ids: Vec<u64> = result.indices().iter().map(|l| l.id()).collect();
+    assert_eq!(
+        got_ids, expected_ids,
+        "optimal path: result leg order disagrees with the canonical order"
+    );
+    assert_close("optimal", result.storage().as_array(), &golden);
+
+    // Exactness: the DP cost equals the cheapest of all plans,
+    // enumerated by brute force on a small irregular network.
+    let sample = sample_network();
+    let brute_min = brute_force_costs(&sample)
+        .into_iter()
+        .min()
+        .expect("a small network has plans");
+    let plan = find_path(PathStrategy::Optimal, &sample).expect("5 nodes plan");
+    let cost = plan.estimated_cost(&sample).expect("valid path costs");
+    assert_eq!(
+        cost, brute_min,
+        "exact DP cost disagrees with the brute-force minimum"
+    );
+
+    // The cap refuses before any search work: 13 nodes, no
+    // exponential blowup, no silent fallback to a heuristic.
+    let mut big = TensorNetwork::<f64>::new();
+    let mut prev = Index::new(2, Arrow::Out);
+    for _ in 0..13 {
+        let next = Index::new(2, Arrow::Out);
+        let tensor = Tensor::from_fn(&[prev.clone(), next.clone()], |_| 0.0);
+        big.add_tensor(tensor)
+            .expect("chain tensors carry distinct legs");
+        prev = next;
+    }
+    assert!(matches!(
+        find_path(PathStrategy::Optimal, &big),
+        Err(NetworkError::NetworkTooLargeForOptimal { .. })
+    ));
+}
+
+/// A fixed 5-node network with irregular shapes: four shared legs of
+/// differing dims join the tensors, four open legs survive. Small
+/// enough to brute-force every plan; rich enough that greedy is not
+/// obviously optimal.
+fn sample_network() -> TensorNetwork<f64> {
+    let open = [
+        Index::new(3, Arrow::Out),
+        Index::new(2, Arrow::Out),
+        Index::new(2, Arrow::Out),
+        Index::new(3, Arrow::Out),
+    ];
+    let s0 = Index::new(4, Arrow::Out);
+    let s1 = Index::new(5, Arrow::Out);
+    let s2 = Index::new(6, Arrow::Out);
+    let s3 = Index::new(4, Arrow::Out);
+
+    let mut network = TensorNetwork::<f64>::new();
+    for dims in [
+        vec![open[0].clone(), s0.clone()],
+        vec![s0.clone(), s1.clone(), open[1].clone()],
+        vec![s1.clone(), s2.clone()],
+        vec![s2.clone(), s3.clone(), open[2].clone()],
+        vec![s3.clone(), open[3].clone()],
+    ] {
+        let tensor = Tensor::from_fn(&dims, |_| 0.0);
+        network
+            .add_tensor(tensor)
+            .expect("the sample carries no repeated legs");
+    }
+    network
+}
+
+/// The cost of every possible pairwise plan, by brute force:
+/// recursively contract every ordered pair of live nodes, simulating
+/// the same first-handle rule the executor applies (the result lives
+/// at the first input's handle). Exponential - tiny networks only.
+fn brute_force_costs(network: &TensorNetwork<f64>) -> Vec<u128> {
+    fn recurse(live: &[(NodeId, Vec<(u64, usize)>)], cost: u128, out: &mut Vec<u128>) {
+        if live.len() == 1 {
+            out.push(cost);
+            return;
+        }
+        for i in 0..live.len() {
+            for j in 0..live.len() {
+                if i == j {
+                    continue;
+                }
+                let x = live[i].0;
+                let legs_x = &live[i].1;
+                let legs_y = &live[j].1;
+                let mut shared_dim = 1u128;
+                let mut result_dim = 1u128;
+                for &(id, dim) in legs_x {
+                    if legs_y.iter().any(|&(other, _)| other == id) {
+                        shared_dim *= dim as u128;
+                    } else {
+                        result_dim *= dim as u128;
+                    }
+                }
+                for &(id, dim) in legs_y {
+                    if !legs_x.iter().any(|&(other, _)| other == id) {
+                        result_dim *= dim as u128;
+                    }
+                }
+                let mut merged = legs_x.clone();
+                for &(id, dim) in legs_y {
+                    if !merged.iter().any(|&(kept, _)| kept == id) {
+                        merged.push((id, dim));
+                    }
+                }
+                // The result lives at x (first input). Rebuild the
+                // live list without j, with x's entry replaced.
+                let mut next = Vec::with_capacity(live.len() - 1);
+                for (k, entry) in live.iter().enumerate() {
+                    if k == j {
+                        continue;
+                    }
+                    if k == i {
+                        next.push((x, merged.clone()));
+                    } else {
+                        next.push(entry.clone());
+                    }
+                }
+                recurse(&next, cost + result_dim * shared_dim, out);
+            }
+        }
+    }
+
+    let live: Vec<(NodeId, Vec<(u64, usize)>)> = network
+        .iter()
+        .map(|(handle, tensor)| {
+            (
+                handle,
+                tensor
+                    .indices()
+                    .iter()
+                    .map(|leg| (leg.id(), leg.dim()))
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut out = Vec::new();
+    recurse(&live, 0, &mut out);
+    out
 }
