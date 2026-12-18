@@ -97,6 +97,25 @@ assert!(optimal_cost <= greedy_cost);
 let abc = net.contract(&optimal).unwrap();
 ```
 
+Planning and running can also be separated: `plan` checks a network
+and a path without doing any arithmetic, and the contraction runs on
+demand - one merge at a time, with the intermediate tensors
+inspectable between steps, or all at once:
+
+```rust
+let path = find_path(PathStrategy::Greedy, &net).unwrap();
+let mut stepped = net.plan(&path).unwrap();
+
+// Run one merge: the intermediate lives at the step's first handle,
+// the second handle is consumed.
+while let Some(step) = stepped.contract_step() {
+    println!("merged {step:?}, {} merges left", stepped.steps_remaining());
+}
+
+// Finish the contraction.
+let abc = stepped.evaluate();
+```
+
 ## License
 
 MIT or Apache-2.0 — See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
