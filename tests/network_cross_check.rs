@@ -388,3 +388,85 @@ fn brute_force_costs(network: &TensorNetwork<f64>) -> Vec<u128> {
     recurse(&live, 0, &mut out);
     out
 }
+
+/// Lazy execution: `plan` validates before any arithmetic, stepping
+/// runs the merges one at a time with the intermediates inspectable,
+/// and `evaluate` lands exactly where the eager executor lands - the
+/// numpy reference, legs in canonical order. A truncated path is
+/// rejected at `plan` time, before any tensor has moved, because
+/// planning is the trust boundary.
+#[test]
+fn lazy_plan_steps_to_the_reference_result() {
+    let golden = load_array("out");
+
+    let p = Index::new(2, Arrow::Out);
+    let q = Index::new(2, Arrow::Out);
+    let r = Index::new(2, Arrow::Out);
+    let s = Index::new(2, Arrow::Out);
+    let a = Index::new(8, Arrow::Out);
+    let b = Index::new(8, Arrow::Out);
+    let c = Index::new(8, Arrow::Out);
+
+    let mut network = TensorNetwork::new();
+    for tensor in [
+        operand(0, &[p.clone(), a.clone()]),
+        operand(1, &[a.clone(), q.clone(), b.clone()]),
+        operand(2, &[b.clone(), r.clone(), c.clone()]),
+        operand(3, &[c.clone(), s.clone()]),
+    ] {
+        network
+            .add_tensor(tensor)
+            .expect("operands carry no repeated legs");
+    }
+
+    // Step through the plan manually: each call runs one merge, the
+    // countdown matches the plan, the consumed second input is gone,
+    // and the intermediate accumulates at the first handle. The last
+    // call reports `None` - nothing left to run.
+    let path = greedy_path(&network).expect("chain network plans");
+    let total = path.steps().len();
+    let mut stepped = network.plan(&path).expect("valid path plans");
+    for (done, step) in path.steps().iter().enumerate() {
+        assert_eq!(stepped.steps_remaining(), total - done);
+        let [x, y] = *step;
+        assert_eq!(stepped.contract_step(), Some([x, y]));
+        assert!(stepped.get(y).is_none(), "consumed handle must be gone");
+        assert!(stepped.get(x).is_some(), "the intermediate lives at x");
+    }
+    assert_eq!(stepped.steps_remaining(), 0);
+    assert_eq!(stepped.contract_step(), None, "no steps left");
+
+    // The fully stepped plan evaluates to the reference result.
+    let result = stepped.evaluate();
+    let expected_ids: Vec<u64> = [&p, &q, &r, &s].iter().map(|l| l.id()).collect();
+    let got_ids: Vec<u64> = result.indices().iter().map(|l| l.id()).collect();
+    assert_eq!(
+        got_ids, expected_ids,
+        "stepped plan: result leg order disagrees with the canonical order"
+    );
+    assert_close("stepped", result.storage().as_array(), &golden);
+
+    // Trust boundary, moved to plan time: a path from a file is data,
+    // not code. Dropping a step must surface as a validation error
+    // before any arithmetic - never a shorter contraction. A fresh
+    // network, because `plan` consumed the first one.
+    let truncated = Path::new(path.steps()[..1].to_vec());
+    let mut replay = TensorNetwork::new();
+    for tensor in [
+        operand(0, &[p.clone(), a.clone()]),
+        operand(1, &[a.clone(), q.clone(), b.clone()]),
+        operand(2, &[b.clone(), r.clone(), c.clone()]),
+        operand(3, &[c.clone(), s.clone()]),
+    ] {
+        replay
+            .add_tensor(tensor)
+            .expect("operands carry no repeated legs");
+    }
+    assert!(
+        matches!(
+            replay.plan(&truncated),
+            Err(NetworkError::PathLengthMismatch { .. })
+        ),
+        "a truncated path must fail planning, not execute"
+    );
+}

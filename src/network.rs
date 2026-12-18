@@ -8,22 +8,24 @@
 //! (see [`NetworkError::HyperedgeNotSupported`]).
 //!
 //! Planning is separate from execution for contraction.
-//! A [`Path`](crate::path::Path) produced by
+//! A [`Path`] produced by
 //! [`sequential_path`](crate::path::sequential_path) or
 //! [`greedy_path`](crate::path::greedy_path) sets the order in which
 //! node pairs merge, and [`TensorNetwork::contract`] runs it as
-//! pairwise [`crate::contraction::contract`] calls.
+//! pairwise [`crate::contraction::contract`] calls. Alternatively,
+//! [`TensorNetwork::plan`] hands back a [`LazyContraction`]: the same
+//! validated plan, held ready to run step by step or all at once.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use slotmap::SlotMap;
 use thiserror::Error;
 
-use crate::contraction::contract;
 use crate::index::Index;
+use crate::lazy::LazyContraction;
 use crate::path::Path;
 use crate::scalar::Scalar;
-use crate::tensor::{Dense, Tensor};
+use crate::tensor::Tensor;
 
 slotmap::new_key_type! {
     /// Handle to one tensor inside a [`TensorNetwork`].
@@ -283,6 +285,8 @@ impl<S: Scalar> TensorNetwork<S> {
     /// steps, referencing only live nodes (see
     /// [`crate::path::Path`]). The result carries the open legs in
     /// canonical order (see [`TensorNetwork::open_indices`]).
+    /// [`TensorNetwork::plan`] runs the same validation and hands back
+    /// a steppable [`LazyContraction`] instead.
     ///
     /// # Errors
     ///
@@ -322,66 +326,49 @@ impl<S: Scalar> TensorNetwork<S> {
     /// assert_eq!(result.storage().as_array()[[0, 0]], 10.0);
     /// ```
     pub fn contract(self, path: &Path) -> Result<Tensor<S>, NetworkError> {
-        // 1. Up-front validation, all of it before any arithmetic:
-        //    empty network, malformed structure, then the path dry run.
-        //    Paths are data that may arrive from elsewhere (a cache, a
-        //    file), so they are checked before any tensor moves.
+        // Plan, then run: the merge loop and the canonical reorder
+        // live only in `LazyContraction::evaluate`, so the eager API
+        // and the steppable one share a single executor and cannot
+        // drift apart.
+        Ok(self.plan(path)?.evaluate())
+    }
+
+    /// Plan this network's contraction along `path`, without running it.
+    ///
+    /// Validates everything that can fail - empty network, malformed
+    /// structure, an unexecutable path - before any arithmetic runs,
+    /// then returns a [`LazyContraction`] holding the tensors and the
+    /// plan. Execution happens explicitly: step by step with
+    /// [`LazyContraction::contract_step`], or all at once with
+    /// [`LazyContraction::evaluate`]. [`TensorNetwork::contract`] is
+    /// exactly `plan` plus `evaluate`.
+    ///
+    /// Consumes the network: a planned contraction owns its tensors.
+    ///
+    /// # Errors
+    ///
+    /// See [`NetworkError`]. Every failure surfaces here, before any
+    /// arithmetic runs.
+    pub fn plan(self, path: &Path) -> Result<LazyContraction<S>, NetworkError> {
+        // 1. Up-front validation, all of it before any arithmetic: the
+        //    same checks `contract` runs, at the same boundary. Paths
+        //    are data that may arrive from elsewhere (a cache, a file),
+        //    so they are checked before any tensor moves.
         if self.nodes.is_empty() {
             return Err(NetworkError::EmptyNetwork);
         }
         self.validate_structure()?;
-        // canonical: the result's required leg order (open legs,
-        // first appearance).
+        // canonical: the result's required leg order (open legs, first
+        // appearance). A property of the original network - stashed
+        // here because the live map cannot recover it once merges have
+        // reshuffled legs.
         let canonical = self.open_indices();
         self.validate_path(path)?;
-        // 2. Execute with a live map keyed by the original handles:
-        //    each step pops both inputs, contracts them, and stores the
-        //    result under the step's first handle. Structure validation
-        //    bounded every leg at two carriers, and merges only remove
-        //    ids in complete pairs - so whenever a pair shares a leg,
-        //    the pair carries it exactly twice and the pairwise sum is
-        //    exact. No per-step leg checks needed.
-        let mut live: HashMap<NodeId, Tensor<S>> = self.nodes.into_iter().collect();
-        for &[x, y] in path.steps() {
-            let a = live
-                .remove(&x)
-                .expect("internal bug: the path dry run missed an invalid step");
-            let b = live
-                .remove(&y)
-                .expect("internal bug: the path dry run missed an invalid step");
-            let merged = contract(&a, &b);
-            live.insert(x, merged);
-        }
-        // 3. One node remains: its legs are the open legs, in whatever
-        //    order this path happened to produce. Reordering into the
-        //    canonical order makes results line up with `open_indices`
-        //    (and with reference data) for every valid path.
-        let survivor = live
-            .into_values()
-            .next()
-            .expect("internal bug: n - 1 merges did not leave one node");
-        // order: order[k] = the survivor's axis that currently carries
-        // canonical[k]; fed to permuted_axes below.
-        let mut order = Vec::with_capacity(canonical.len());
-        for leg in &canonical {
-            let axis = survivor
-                .indices()
-                .iter()
-                .position(|l| l.id() == leg.id())
-                .expect("internal bug: an open leg did not survive contraction");
-            order.push(axis);
-        }
-        let data = survivor
-            .storage()
-            .as_array()
-            .view()
-            .permuted_axes(order)
-            .into_owned();
-        // The `.expect` is sound: the survivor's legs are exactly the
-        // open legs - same ids, hence same dims - so the product rule
-        // holds by construction.
-        Ok(Tensor::new(canonical, Dense::from_array(data))
-            .expect("internal bug: survivor legs do not satisfy the product rule"))
+        // 2. Hand the tensors over: the planned contraction owns them.
+        //    Every step was dry-run above, so the remaining execution
+        //    cannot fail on caller input.
+        let live: HashMap<NodeId, Tensor<S>> = self.nodes.into_iter().collect();
+        Ok(LazyContraction::new(live, canonical, path.clone()))
     }
 
     /// Dry-run the path over handles only: the right number of steps,

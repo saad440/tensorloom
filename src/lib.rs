@@ -4,19 +4,21 @@
 //! (supported element types), [`tensor`] (dense tensors),
 //! [`contraction`] (id-based pairwise contraction), and [`network`]
 //! with [`path`] (tensors joined into networks, plus their contraction
-//! orders).
+//! orders), and [`lazy`] (planned contractions executed on demand).
 
 #![warn(missing_docs)]
 
 pub(crate) mod gemm;
 pub mod contraction;
 pub mod index;
+pub mod lazy;
 pub mod network;
 pub mod path;
 pub mod scalar;
 pub mod tensor;
 
 pub use index::{Arrow, Index, IndexMeta};
+pub use lazy::LazyContraction;
 pub use network::{NetworkError, NodeId, TensorNetwork};
 pub use path::Path;
 pub use scalar::Scalar;
