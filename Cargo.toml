@@ -1,10 +1,11 @@
 [package]
 name = "tensorloom"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Rust Library for Tensor Network Calculations"
 repository = "https://github.com/saad440/tensorloom"
+documentation = "https://docs.rs/tensorloom"
 
 [dependencies]
 faer = "0.24"
