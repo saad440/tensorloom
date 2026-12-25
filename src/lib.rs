@@ -2,14 +2,16 @@
 //!
 //! Layers so far: [`index`] (diagrammatic leg identity), [`scalar`]
 //! (supported element types), [`tensor`] (dense tensors),
-//! [`contraction`] (id-based pairwise contraction), and [`network`]
+//! [`contraction`] (id-based pairwise contraction), [`network`]
 //! with [`path`] (tensors joined into networks, plus their contraction
-//! orders), and [`lazy`] (planned contractions executed on demand).
+//! orders), [`lazy`] (planned contractions executed on demand), and
+//! [`diagram`] (a network's shape as a serializable description).
 
 #![warn(missing_docs)]
 
 pub(crate) mod gemm;
 pub mod contraction;
+pub mod diagram;
 pub mod index;
 pub mod lazy;
 pub mod network;
@@ -17,6 +19,7 @@ pub mod path;
 pub mod scalar;
 pub mod tensor;
 
+pub use diagram::{Diagram, DiagramEdge, DiagramError, DiagramNode};
 pub use index::{Arrow, Index, IndexMeta};
 pub use lazy::LazyContraction;
 pub use network::{NetworkError, NodeId, TensorNetwork};
