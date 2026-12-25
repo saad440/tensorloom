@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use slotmap::SlotMap;
 use thiserror::Error;
 
+use crate::diagram::{Diagram, DiagramEdge, DiagramNode};
 use crate::index::Index;
 use crate::lazy::LazyContraction;
 use crate::path::Path;
@@ -411,5 +412,105 @@ impl<S: Scalar> TensorNetwork<S> {
     pub fn contract_greedy(self) -> Result<Tensor<S>, NetworkError> {
         let path = crate::path::greedy_path(&self)?;
         self.contract(&path)
+    }
+
+    /// The network's shape as a [`Diagram`]: a pure description with
+    /// no tensors and no node handles, safe to store, reload, and
+    /// render in another process.
+    ///
+    /// Nodes are named `n0`, `n1`, ... in insertion order. Legs are
+    /// labeled `e0`, `e1`, ... by first appearance while scanning
+    /// nodes in insertion order and each node's legs in storage
+    /// order. Each edge carries its leg's dimension; its endpoints
+    /// name the one (open leg) or two (internal leg) nodes carrying
+    /// that leg id. The open legs, read by ascending label, are
+    /// exactly the canonical open-leg order of
+    /// [`TensorNetwork::open_indices`].
+    ///
+    /// # Errors
+    ///
+    /// See [`NetworkError`]. An empty network and malformed
+    /// structure are rejected here, so only well-formed networks
+    /// produce diagrams.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tensorloom::index::{Arrow, Index};
+    /// use tensorloom::network::TensorNetwork;
+    /// use tensorloom::tensor::Tensor;
+    ///
+    /// let i = Index::new(2, Arrow::Out);
+    /// let j = Index::new(3, Arrow::In);
+    /// let mut net = TensorNetwork::new();
+    /// net.add_tensor(Tensor::from_fn(&[i.clone(), j.clone()], |_| 0.0)).unwrap();
+    /// net.add_tensor(Tensor::from_fn(&[j.clone()], |_| 0.0)).unwrap();
+    ///
+    /// // Nodes are named in insertion order; legs are labeled by
+    /// // first appearance: i comes first (open), j second (it
+    /// // joins both nodes).
+    /// let diagram = net.to_diagram().unwrap();
+    /// assert_eq!(diagram.nodes()[0].name, "n0");
+    /// assert_eq!(diagram.nodes()[1].name, "n1");
+    /// assert_eq!(diagram.edges()[0].label, "e0");
+    /// assert_eq!(diagram.edges()[0].endpoints, vec!["n0".to_string()]);
+    /// assert_eq!(diagram.edges()[1].label, "e1");
+    /// assert_eq!(diagram.edges()[1].endpoints, vec!["n0".to_string(), "n1".to_string()]);
+    ///
+    /// // The open edges, read by ascending label, are the
+    /// // canonical open-leg order: here just i.
+    /// let open: Vec<&str> = diagram
+    ///     .open_edges()
+    ///     .iter()
+    ///     .map(|edge| edge.label.as_str())
+    ///     .collect();
+    /// assert_eq!(open, vec!["e0"]);
+    /// ```
+    pub fn to_diagram(&self) -> Result<Diagram, NetworkError> {
+        if self.nodes.is_empty() {
+            return Err(NetworkError::EmptyNetwork);
+        }
+        self.validate_structure()?;
+        // Nodes are named n0, n1, ... in insertion order. Legs are
+        // labeled e0, e1, ... by first appearance while scanning
+        // nodes in insertion order and each node's legs in storage
+        // order - the same scan that defines the canonical
+        // open-leg order, so open edges read by ascending label
+        // are exactly `open_indices`.
+        let mut edges: Vec<DiagramEdge> = Vec::new();
+        let mut edge_of_id: HashMap<u64, usize> = HashMap::new();
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        for (k, tensor) in self.nodes.values().enumerate() {
+            let name = format!("n{}", k);
+            let mut legs = Vec::with_capacity(tensor.rank());
+            for leg in tensor.indices() {
+                let index = match edge_of_id.get(&leg.id()) {
+                    Some(&index) => index,
+                    None => {
+                        let index = edges.len();
+                        edges.push(DiagramEdge {
+                            label: format!("e{}", index),
+                            dim: leg.dim(),
+                            endpoints: Vec::new(),
+                        });
+                        edge_of_id.insert(leg.id(), index);
+                        index
+                    }
+                };
+                edges[index].endpoints.push(name.clone());
+                legs.push(edges[index].label.clone());
+            }
+            nodes.push(DiagramNode {
+                name,
+                legs,
+                pos: None,
+            });
+        }
+        // A validated network cannot produce a malformed diagram:
+        // node names and edge labels are unique by construction,
+        // and every endpoint names a node built above.
+        Ok(Diagram::new(nodes, edges).expect(
+            "internal bug: a validated network produced a malformed diagram",
+        ))
     }
 }
