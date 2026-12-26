@@ -17,7 +17,7 @@ Add with `cargo add tensorloom`, or:
 
 ```toml
 [dependencies]
-tensorloom = "0.0.3"
+tensorloom = "0.0.4"
 ```
 
 API documentation: [docs.rs](https://docs.rs/tensorloom).
