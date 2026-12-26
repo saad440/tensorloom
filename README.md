@@ -6,9 +6,10 @@
 Rust Library for Tensor Network Calculations. Early development, API unstable.
 
 **Currently:** Dense tensors with ITensor-style identity-based indices,
-tensor networks built from them, and network contraction planning.
+tensor networks built from them, network contraction planning, and
+diagram rendering.
 
-**Planned:** Diagram rendering, MPS, block-sparse symmetry, Python bindings.
+**Planned:** MPS, block-sparse symmetry, Python bindings.
 
 ## Installation
 
@@ -114,6 +115,25 @@ while let Some(step) = stepped.contract_step() {
 
 // Finish the contraction.
 let abc = stepped.evaluate();
+```
+
+## Rendering diagrams
+
+Every network can be drawn. `to_diagram` extracts its structure -
+which tensor joins which leg, which legs stay open - as a small
+serializable value, and renderers turn that into what you need:
+
+```rust
+use tensorloom::render::Svg;
+
+// The network's shape as a small serializable value.
+let diagram = net.to_diagram().unwrap();
+
+// Wire listing (also the Display form).
+println!("{diagram}");
+
+// SVG drawing, written to a file. DOT export works the same way.
+Svg.render_to_file(&diagram, "net.svg").unwrap();
 ```
 
 ## License
