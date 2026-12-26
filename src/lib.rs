@@ -5,7 +5,8 @@
 //! [`contraction`] (id-based pairwise contraction), [`network`]
 //! with [`path`] (tensors joined into networks, plus their contraction
 //! orders), [`lazy`] (planned contractions executed on demand), and
-//! [`diagram`] (a network's shape as a serializable description).
+//! [`diagram`] with [`render`] (a network's shape as a serializable
+//! description, plus its renderings: wire listing, DOT, SVG).
 
 #![warn(missing_docs)]
 
@@ -16,6 +17,7 @@ pub mod index;
 pub mod lazy;
 pub mod network;
 pub mod path;
+pub mod render;
 pub mod scalar;
 pub mod tensor;
 
@@ -24,5 +26,6 @@ pub use index::{Arrow, Index, IndexMeta};
 pub use lazy::LazyContraction;
 pub use network::{NetworkError, NodeId, TensorNetwork};
 pub use path::Path;
+pub use render::{DiagramRenderer, Dot, Svg, WireList};
 pub use scalar::Scalar;
 pub use tensor::{Dense, Tensor, TensorError};
